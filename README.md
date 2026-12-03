@@ -18,6 +18,12 @@ whitespace removed. Existing duplicate budget names are combined. Income does no
 deduct from a budget, and future-dated expenses are included when their date
 arrives. Budget categories are available in the transaction form. Transactions
 can also be searched and filtered by category or month.
+The Transactions tab shows the current account name for each transaction and
+can also be filtered by account. Reports can be filtered by pay cycle, month,
+category, and account; they show spending by account and all matching income
+and expense transactions. Spending totals and the category CSV include expenses
+only; transfers and balance adjustments are excluded. Account names reflect
+their current names, not historical names.
 
 Use Edit on an account to change its name, type, or current balance. Enter a
 negative balance for money owed, including credit cards. A balance adjustment

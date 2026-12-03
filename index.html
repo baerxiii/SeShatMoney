@@ -391,7 +391,7 @@ button:focus-visible,input:focus-visible,select:focus-visible{
 
 .transaction-tools{
     display:grid;
-    grid-template-columns:minmax(0,1fr) minmax(0,.65fr) minmax(0,.55fr);
+    grid-template-columns:minmax(0,1fr) repeat(3,minmax(0,.65fr));
     gap:10px;
     margin:0 0 14px;
 }
@@ -649,6 +649,9 @@ button:focus-visible,input:focus-visible,select:focus-visible{
                 <select id="transactionCategoryFilter" aria-label="Filter by category">
                     <option value="">All categories</option>
                 </select>
+                <select id="transactionAccountFilter" aria-label="Filter by account">
+                    <option value="">All accounts</option>
+                </select>
                 <select id="transactionPeriodFilter" aria-label="Filter by period">
                     <option value="month">This month</option>
                     <option value="all">All time</option>
@@ -710,7 +713,7 @@ button:focus-visible,input:focus-visible,select:focus-visible{
             <div class="section-header">
                 <div>
                     <h2>📊 Where Your Money Went</h2>
-                    <p>Filter by biweekly pay period, month, or category to see where your money goes, inspect top expenses, and export a CSV report.</p>
+                    <p>Filter by pay period, category, or account to see spending and transactions. Transfers are not included.</p>
                 </div>
                 <div class="report-controls">
                     <select id="reportPeriodSelect" aria-label="Report period, pay cycle, or month">
@@ -721,6 +724,9 @@ button:focus-visible,input:focus-visible,select:focus-visible{
                     </select>
                     <select id="reportCategorySelect" aria-label="Report category filter">
                         <option value="">All categories</option>
+                    </select>
+                    <select id="reportAccountSelect" aria-label="Report account filter">
+                        <option value="">All accounts</option>
                     </select>
                     <button type="button" class="btn secondary-btn" id="refreshReportBtn">Refresh</button>
                     <button type="button" class="btn" id="exportReportCsvBtn">Export CSV</button>
@@ -759,6 +765,15 @@ button:focus-visible,input:focus-visible,select:focus-visible{
                 <div id="reportTopExpenses">
                     <p class="empty-state">Loading top expenses…</p>
                 </div>
+                <div class="card">
+                    <h3 class="section-title">Spending by Account</h3>
+                    <div id="reportAccountBreakdown"><p class="empty-state">Loading account breakdown…</p></div>
+                </div>
+            </div>
+            <div class="card">
+                <h3 class="section-title">Transactions</h3>
+                <p class="form-hint">Income and expenses matching the selected filters. Spending totals include expenses only.</p>
+                <div id="reportTransactions"><p class="empty-state">Loading transactions…</p></div>
             </div>
         </div>
     </section>
@@ -818,6 +833,8 @@ const BIWEEKLY_DAYS = 14;
 let transactions = [];
 let allReportTransactions = [];
 let latestReportCategories = [];
+let transactionLoadRevision = 0;
+let reportLoadRevision = 0;
 let authRevision = 0;
 let currentUserId = null;
 let editingAccount = null;
@@ -837,7 +854,8 @@ function selectSection(section, focus = false) {
         document.getElementById(`panel-${name}`).hidden = !selected;
     });
     if (section === "reports") {
-        loadReports();
+        const revision = authRevision;
+        loadReports().catch(error => { if (revision === authRevision) showError(error); });
     } else if (section === "budgets") {
         loadBudgetCategories();
     }
@@ -1066,15 +1084,16 @@ function calculateMonthlyTotals(monthTransactions, budgets) {
     };
 }
 
-function filterTransactions(items, { search, category, period, monthStart }) {
+function filterTransactions(items, { search, category, account, period, monthStart }) {
     const normalizedSearch = search.trim().toLocaleLowerCase();
     return items.filter(transaction => {
         const matchesSearch = [transaction.description, transaction.category]
             .some(value => String(value || "").toLocaleLowerCase().includes(normalizedSearch));
         const matchesCategory = !category || transaction.category === category;
+        const matchesAccount = !account || accountFilterValue(transaction.account_id) === account;
         const matchesPeriod = period !== "month" ||
             String(transaction.transaction_date || "").startsWith(monthStart.slice(0, 7));
-        return matchesSearch && matchesCategory && matchesPeriod;
+        return matchesSearch && matchesCategory && matchesAccount && matchesPeriod;
     });
 }
 
@@ -1135,9 +1154,18 @@ function showSignedOut(message, isError = false) {
     transactions = [];
     allReportTransactions = [];
     latestReportCategories = [];
-    for (const id of ["accountsList", "budgetList", "transactionsList", "activityList", "transferHistory", "reportCategoryBreakdown", "reportTopExpenses"]) {
+    for (const id of ["accountsList", "budgetList", "transactionsList", "activityList", "transferHistory", "reportCategoryBreakdown", "reportTopExpenses", "reportAccountBreakdown", "reportTransactions"]) {
         document.getElementById(id)?.replaceChildren();
     }
+    for (const id of ["transactionAccountFilter", "reportAccountSelect"]) {
+        document.getElementById(id)?.replaceChildren(new Option("All accounts", ""));
+    }
+    document.getElementById("transactionCategoryFilter")?.replaceChildren(new Option("All categories", ""));
+    document.getElementById("reportCategorySelect")?.replaceChildren(new Option("All categories", ""));
+    document.getElementById("reportPeriodSelect")?.replaceChildren(new Option("Current 2-week pay cycle", "biweekly"));
+    document.getElementById("reportPeriodLabel").textContent = "";
+    document.getElementById("reportTopCategoryShare").textContent = "";
+    document.getElementById("reportAvgExpense").textContent = "";
     for (const id of ["monthlyIncome", "monthlySpending", "remainingBudget", "accountCount", "reportTotalSpent", "reportTopCategory", "reportExpenseCount"]) {
         const el = document.getElementById(id);
         if (el) el.textContent = "—";
@@ -1404,19 +1432,70 @@ async function saveAccount() {
     }
 }
 
+function accountFilterValue(id) {
+    return id == null ? "unassigned" : `account:${id}`;
+}
+
+function accountLabel(transaction) {
+    return transaction.account_name || (transaction.account_id == null
+        ? "Unassigned account" : `Account unavailable (#${transaction.account_id})`);
+}
+
+async function loadOwnedPages(table, columns, userId, revision) {
+    const rows = [];
+    const pageSize = 500;
+    for (let offset = 0; ; offset += pageSize) {
+        let query = getSB().from(table).select(columns).eq("user_id", userId);
+        if (table === "money_transactions") query = query.order("transaction_date", { ascending: false });
+        const { data, error } = await query.order("id", { ascending: false }).range(offset, offset + pageSize - 1);
+        if (error) throw error;
+        if (revision !== authRevision) return null;
+        if (!Array.isArray(data)) throw new Error(`Could not load ${table}.`);
+        rows.push(...data);
+        if (data.length < pageSize) return rows;
+    }
+}
+
+async function loadTransactionsWithAccounts(userId, revision) {
+    const [rows, accounts] = await Promise.all([
+        loadOwnedPages("money_transactions", "*", userId, revision),
+        loadOwnedPages("money_accounts", "id,name", userId, revision)
+    ]);
+    if (revision !== authRevision || !rows || !accounts) return null;
+    const names = new Map(accounts.map(account => [String(account.id), account.name]));
+    return {
+        accounts,
+        transactions: rows.map(transaction => ({
+            ...transaction,
+            account_name: names.get(String(transaction.account_id)) || ""
+        }))
+    };
+}
+
+function updateAccountFilter(id, accounts, items) {
+    const filter = document.getElementById(id);
+    const selected = filter.value;
+    const options = new Map(accounts.map(account => [accountFilterValue(account.id), account.name]));
+    items.forEach(item => {
+        const value = accountFilterValue(item.account_id);
+        if (!options.has(value)) options.set(value, accountLabel(item));
+    });
+    filter.replaceChildren(new Option("All accounts", ""));
+    [...options.entries()].sort((a, b) => a[1].localeCompare(b[1]) || a[0].localeCompare(b[0]))
+        .forEach(([value, name]) => filter.add(new Option(name, value)));
+    filter.value = options.has(selected) ? selected : "";
+}
+
 async function loadTransactions() {
     const revision = authRevision;
+    const loadRevision = ++transactionLoadRevision;
     const user = await getCurrentUser();
     if (!user) return;
-    const { data, error } = await getSB()
-        .from("money_transactions")
-        .select("*")
-        .eq("user_id", user.id)
-        .order("transaction_date", { ascending: false });
-    if (error) throw error;
-    if (revision !== authRevision) return;
-    transactions = data || [];
+    const result = await loadTransactionsWithAccounts(user.id, revision);
+    if (revision !== authRevision || loadRevision !== transactionLoadRevision || !result) return;
+    transactions = result.transactions;
     updateCategoryFilter();
+    updateAccountFilter("transactionAccountFilter", result.accounts, transactions);
     renderTransactions();
 }
 
@@ -1434,9 +1513,10 @@ function renderTransactions() {
     const container = document.getElementById("transactionsList");
     const search = document.getElementById("transactionSearch").value;
     const category = document.getElementById("transactionCategoryFilter").value;
+    const account = document.getElementById("transactionAccountFilter").value;
     const period = document.getElementById("transactionPeriodFilter").value;
     const currentMonth = getCurrentMonthStart();
-    const filtered = filterTransactions(transactions, { search, category, period, monthStart: currentMonth });
+    const filtered = filterTransactions(transactions, { search, category, account, period, monthStart: currentMonth });
 
     container.replaceChildren();
     if (!filtered.length) {
@@ -1458,7 +1538,8 @@ function renderTransactions() {
         const meta = document.createElement("p");
         meta.textContent = [
             transaction.category || "Uncategorized",
-            transaction.transaction_date || ""
+            transaction.transaction_date || "",
+            accountLabel(transaction)
         ].filter(Boolean).join(" · ");
         copy.append(title, meta);
         const amountElement = document.createElement("strong");
@@ -1915,10 +1996,8 @@ function syncReportFilterOptions() {
     const biweeklyCycles = getRecentBiweeklyCycles(4);
     const monthsSet = new Set([getCurrentMonthStart().slice(0, 7)]);
     allReportTransactions.forEach(tx => {
-        if (Number(tx.amount) < 0) {
-            const ym = String(tx.transaction_date || "").slice(0, 7);
-            if (/^\d{4}-\d{2}$/.test(ym)) monthsSet.add(ym);
-        }
+        const ym = String(tx.transaction_date || "").slice(0, 7);
+        if (/^\d{4}-\d{2}$/.test(ym)) monthsSet.add(ym);
     });
     const sortedMonths = [...monthsSet].sort((a, b) => b.localeCompare(a));
 
@@ -2006,18 +2085,13 @@ function getReportPeriodLabel(period) {
 
 async function loadReports() {
     const revision = authRevision;
+    const loadRevision = ++reportLoadRevision;
     const user = await getCurrentUser();
     if (!user) return;
-
-    const { data, error } = await getSB()
-        .from("money_transactions")
-        .select("id,description,amount,category,transaction_date")
-        .eq("user_id", user.id)
-        .order("transaction_date", { ascending: false });
-    if (error) throw error;
-    if (revision !== authRevision) return;
-
-    allReportTransactions = data || [];
+    const result = await loadTransactionsWithAccounts(user.id, revision);
+    if (revision !== authRevision || loadRevision !== reportLoadRevision || !result) return;
+    allReportTransactions = result.transactions;
+    updateAccountFilter("reportAccountSelect", result.accounts, allReportTransactions);
     syncReportFilterOptions();
     renderReports();
 }
@@ -2025,16 +2099,17 @@ async function loadReports() {
 function renderReports() {
     const periodSelect = document.getElementById("reportPeriodSelect");
     const categorySelect = document.getElementById("reportCategorySelect");
+    const accountSelect = document.getElementById("reportAccountSelect");
     const period = periodSelect ? periodSelect.value : "biweekly";
     const selectedCategoryKey = categorySelect ? categorySelect.value : "";
+    const selectedAccount = accountSelect.value;
 
-    const periodExpenses = allReportTransactions.filter(tx =>
-        Number(tx.amount) < 0 && matchesReportPeriod(tx, period)
+    const filteredTransactions = allReportTransactions.filter(tx =>
+        matchesReportPeriod(tx, period) &&
+        (!selectedCategoryKey || categoryKey(String(tx.category || "").trim() || "Uncategorized") === selectedCategoryKey) &&
+        (!selectedAccount || accountFilterValue(tx.account_id) === selectedAccount)
     );
-
-    const filteredExpenses = selectedCategoryKey
-        ? periodExpenses.filter(tx => categoryKey(String(tx.category || "").trim() || "Uncategorized") === selectedCategoryKey)
-        : periodExpenses;
+    const filteredExpenses = filteredTransactions.filter(tx => Number(tx.amount) < 0);
 
     const totalSpent = filteredExpenses.reduce((sum, tx) => sum + Math.abs(Number(tx.amount) || 0), 0);
     const expenseCount = filteredExpenses.length;
@@ -2044,9 +2119,12 @@ function renderReports() {
     const catLabel = selectedCategoryKey
         ? (categorySelect.selectedOptions[0]?.textContent || "Selected category")
         : "All categories";
+    const selectedAccountLabel = selectedAccount
+        ? (accountSelect.selectedOptions[0]?.textContent || "Selected account")
+        : "All accounts";
 
     document.getElementById("reportTotalSpent").textContent = currency(totalSpent);
-    document.getElementById("reportPeriodLabel").textContent = `${periodLabel} · ${catLabel}`;
+    document.getElementById("reportPeriodLabel").textContent = `${periodLabel} · ${catLabel} · ${selectedAccountLabel}`;
     document.getElementById("reportExpenseCount").textContent = String(expenseCount);
     document.getElementById("reportAvgExpense").textContent = `Average: ${currency(avgExpense)}`;
 
@@ -2072,8 +2150,63 @@ function renderReports() {
 
     const breakdownContainer = document.getElementById("reportCategoryBreakdown");
     const topExpensesContainer = document.getElementById("reportTopExpenses");
+    const accountContainer = document.getElementById("reportAccountBreakdown");
+    const transactionsContainer = document.getElementById("reportTransactions");
     breakdownContainer.replaceChildren();
     topExpensesContainer.replaceChildren();
+    accountContainer.replaceChildren();
+    transactionsContainer.replaceChildren();
+
+    const accountTotals = new Map();
+    filteredExpenses.forEach(tx => {
+        const key = accountFilterValue(tx.account_id);
+        if (!accountTotals.has(key)) accountTotals.set(key, { name: accountLabel(tx), total: 0, count: 0 });
+        const entry = accountTotals.get(key);
+        entry.total += Math.abs(Number(tx.amount));
+        entry.count++;
+    });
+    if (!accountTotals.size) {
+        const empty = document.createElement("p");
+        empty.className = "empty-state";
+        empty.textContent = "No spending for the selected filters.";
+        accountContainer.appendChild(empty);
+    }
+    [...accountTotals.values()].sort((a, b) => b.total - a.total).forEach(entry => {
+        const row = document.createElement("div");
+        row.className = "top-expense-row";
+        const info = document.createElement("div");
+        const name = document.createElement("strong");
+        name.textContent = entry.name;
+        const details = document.createElement("p");
+        details.textContent = `${entry.count} ${entry.count === 1 ? "expense" : "expenses"}`;
+        info.append(name, details);
+        const amount = document.createElement("strong");
+        amount.textContent = currency(entry.total);
+        row.append(info, amount);
+        accountContainer.appendChild(row);
+    });
+
+    if (!filteredTransactions.length) {
+        const empty = document.createElement("p");
+        empty.className = "empty-state";
+        empty.textContent = "No transactions match the selected filters.";
+        transactionsContainer.appendChild(empty);
+    }
+    filteredTransactions.forEach(tx => {
+        const row = document.createElement("article");
+        row.className = "top-expense-row";
+        const info = document.createElement("div");
+        const description = document.createElement("strong");
+        description.textContent = tx.description || "Transaction";
+        const details = document.createElement("p");
+        details.textContent = [tx.category || "Uncategorized", tx.transaction_date || "", accountLabel(tx)].filter(Boolean).join(" · ");
+        info.append(description, details);
+        const amount = document.createElement("strong");
+        amount.className = Number(tx.amount) >= 0 ? "amount-positive" : "amount-negative";
+        amount.textContent = currency(tx.amount);
+        row.append(info, amount);
+        transactionsContainer.appendChild(row);
+    });
 
     if (!latestReportCategories.length) {
         document.getElementById("reportTopCategory").textContent = "—";
@@ -2081,12 +2214,12 @@ function renderReports() {
 
         const emptyCat = document.createElement("p");
         emptyCat.className = "empty-state";
-        emptyCat.textContent = "No spending recorded for this period and category.";
+        emptyCat.textContent = "No spending recorded for the selected filters.";
         breakdownContainer.appendChild(emptyCat);
 
         const emptyTop = document.createElement("p");
         emptyTop.className = "empty-state";
-        emptyTop.textContent = "No expenses to rank for this period and category.";
+        emptyTop.textContent = "No expenses to rank for the selected filters.";
         topExpensesContainer.appendChild(emptyTop);
         return;
     }
@@ -2135,7 +2268,7 @@ function renderReports() {
         const desc = document.createElement("strong");
         desc.textContent = tx.description || "Expense";
         const details = document.createElement("p");
-        details.textContent = [tx.category || "Uncategorized", tx.transaction_date || ""].filter(Boolean).join(" · ");
+        details.textContent = [tx.category || "Uncategorized", tx.transaction_date || "", accountLabel(tx)].filter(Boolean).join(" · ");
         info.append(desc, details);
 
         const amt = document.createElement("strong");
@@ -2150,6 +2283,7 @@ function renderReports() {
 function exportReportCsv() {
     const period = document.getElementById("reportPeriodSelect")?.value || "biweekly";
     const categoryFilter = document.getElementById("reportCategorySelect")?.value || "all";
+    const accountFilter = document.getElementById("reportAccountSelect")?.value || "all";
     const header = ["Category", "Total Spent (CAD)", "Share (%)", "Expense Count"];
     const rows = latestReportCategories.map(row => [
         `"${String(row.name).replace(/"/g, '""')}"`,
@@ -2163,7 +2297,7 @@ function exportReportCsv() {
     const url = URL.createObjectURL(blob);
     const link = document.createElement("a");
     link.href = url;
-    link.download = `seshat-money-report-${period}-${categoryFilter || "all"}.csv`;
+    link.download = `seshat-money-report-${period}-${categoryFilter || "all"}-${accountFilter.replace(/[^a-z0-9_-]/gi, "-")}.csv`;
     link.click();
     URL.revokeObjectURL(url);
 }
@@ -2209,9 +2343,11 @@ document.addEventListener("DOMContentLoaded", async () => {
     document.getElementById("signOutButton").addEventListener("click", signOut);
     document.getElementById("transactionSearch").addEventListener("input", renderTransactions);
     document.getElementById("transactionCategoryFilter").addEventListener("change", renderTransactions);
+    document.getElementById("transactionAccountFilter").addEventListener("change", renderTransactions);
     document.getElementById("transactionPeriodFilter").addEventListener("change", renderTransactions);
     document.getElementById("reportPeriodSelect").addEventListener("change", renderReports);
     document.getElementById("reportCategorySelect").addEventListener("change", renderReports);
+    document.getElementById("reportAccountSelect").addEventListener("change", renderReports);
     document.getElementById("refreshReportBtn").addEventListener("click", async () => {
         try {
             await loadReports();
