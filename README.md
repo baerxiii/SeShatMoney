@@ -18,6 +18,11 @@ whitespace removed. Existing duplicate budget names are combined. Income does no
 deduct from a budget, and future-dated expenses are included when their date
 arrives. Budget categories are available in the transaction form. Transactions
 can also be searched and filtered by category or month.
+Gasoline is the built-in category for fuel purchases. To move existing Fuel
+transactions and combine any Fuel and Gasoline budget limits, back up the
+database and run `database/merge-fuel-into-gasoline.sql` in the Supabase SQL
+Editor after setting `v_user_id` to your user ID from Authentication > Users.
+The update is scoped to that user and does not change account balances.
 The Transactions tab shows the current account name and the recorded balance
 change for each transaction, and can also be filtered by account. For edited
 transactions it shows the latest edit's effect, including both accounts when
