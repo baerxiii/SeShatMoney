@@ -77,6 +77,14 @@ const rows = [
   { id: 5, account_id: 99, description: "Old income", amount: 15, category: "Income", transaction_date: "2025-01-01" }
 ];
 
+test("new transaction categories offer Gasoline rather than Fuel", () => {
+  const { context } = setup([], []);
+  const markup = context.transactionFormMarkup("", null, ["Gasoline"]);
+  assert.match(markup, />Gasoline<\/option>/);
+  assert.doesNotMatch(markup, />Fuel<\/option>/);
+  assert.equal((markup.match(/>Gasoline<\/option>/g) || []).length, 1);
+});
+
 test("transactions show current account names and filter by account, including unavailable accounts", async () => {
   const { context, document } = setup(rows, accounts);
   await context.loadTransactions();

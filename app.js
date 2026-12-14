@@ -3,7 +3,7 @@ const ACCOUNT_TYPES = [
     "Loan", "Mortgage", "Investment", "Cash"
 ];
 const TRANSACTION_CATEGORIES = [
-    "Groceries", "Fuel", "Dining", "Utilities", "Insurance",
+    "Groceries", "Gasoline", "Dining", "Utilities", "Insurance",
     "Entertainment", "Debt Payment", "Savings", "Other"
 ];
 let transactions = [];
