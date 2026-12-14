@@ -837,6 +837,7 @@ let transactionLoadRevision = 0;
 let reportLoadRevision = 0;
 let authRevision = 0;
 let currentUserId = null;
+let displayedUserId = null;
 let editingAccount = null;
 let editingBudget = null;
 let transferInProgress = false;
@@ -1134,6 +1135,7 @@ async function checkSession() {
         if (revision !== authRevision) return false;
         document.getElementById("authScreen").hidden = true;
         document.getElementById("moneyDashboard").hidden = false;
+        displayedUserId = user.id;
         return true;
     } catch (error) {
         if (revision !== authRevision) return false;
@@ -1151,6 +1153,7 @@ function showSignedOut(message, isError = false) {
     document.getElementById("authPassword").value = "";
     document.getElementById("signedInEmail").textContent = "";
     currentUserId = null;
+    displayedUserId = null;
     transactions = [];
     allReportTransactions = [];
     latestReportCategories = [];
@@ -1447,6 +1450,7 @@ async function loadOwnedPages(table, columns, userId, revision) {
     for (let offset = 0; ; offset += pageSize) {
         let query = getSB().from(table).select(columns).eq("user_id", userId);
         if (table === "money_transactions") query = query.order("transaction_date", { ascending: false });
+        if (table === "money_activity") query = query.order("occurred_at", { ascending: false });
         const { data, error } = await query.order("id", { ascending: false }).range(offset, offset + pageSize - 1);
         if (error) throw error;
         if (revision !== authRevision) return null;
@@ -1491,9 +1495,19 @@ async function loadTransactions() {
     const loadRevision = ++transactionLoadRevision;
     const user = await getCurrentUser();
     if (!user) return;
-    const result = await loadTransactionsWithAccounts(user.id, revision);
-    if (revision !== authRevision || loadRevision !== transactionLoadRevision || !result) return;
-    transactions = result.transactions;
+    const [result, activity] = await Promise.all([
+        loadTransactionsWithAccounts(user.id, revision),
+        loadOwnedPages("money_activity", "*", user.id, revision)
+    ]);
+    if (revision !== authRevision || loadRevision !== transactionLoadRevision || !result || !activity) return;
+    const latestChanges = new Map();
+    activity.forEach(item => {
+        if (item.transaction_id != null && (item.kind === "transaction_created" || item.kind === "transaction_edited")) {
+            const id = String(item.transaction_id);
+            if (!latestChanges.has(id)) latestChanges.set(id, item);
+        }
+    });
+    transactions = result.transactions.map(item => ({ ...item, balance_change: latestChanges.get(String(item.id)) }));
     updateCategoryFilter();
     updateAccountFilter("transactionAccountFilter", result.accounts, transactions);
     renderTransactions();
@@ -1542,6 +1556,19 @@ function renderTransactions() {
             accountLabel(transaction)
         ].filter(Boolean).join(" · ");
         copy.append(title, meta);
+        const change = transaction.balance_change;
+        if (change && Array.isArray(change.accounts)) {
+            const label = change.kind === "transaction_edited" ? "Latest edit" : "When created";
+            change.accounts.forEach(account => {
+                const balance = document.createElement("p");
+                balance.textContent = `${label} · ${account.name}: ${currency(account.before)} → ${currency(account.after)}`;
+                copy.appendChild(balance);
+            });
+        } else {
+            const balance = document.createElement("p");
+            balance.textContent = "Balance change unavailable for this transaction.";
+            copy.appendChild(balance);
+        }
         const amountElement = document.createElement("strong");
         amountElement.className = amount >= 0 ? "amount-positive" : "amount-negative";
         amountElement.textContent = currency(amount);
@@ -2363,12 +2390,14 @@ document.addEventListener("DOMContentLoaded", async () => {
         if (event.key === "Escape") closeModal();
     });
     try {
-        getSB().auth.onAuthStateChange(event => {
+        getSB().auth.onAuthStateChange((event, session) => {
             if (event === "SIGNED_OUT") {
                 ++authRevision;
                 showSignedOut("Your session ended. Sign in to continue.");
                 document.getElementById("signInButton").disabled = false;
             } else if (event === "SIGNED_IN") {
+                if (displayedUserId && session?.user?.id === displayedUserId &&
+                    !document.getElementById("moneyDashboard").hidden) return;
                 ++authRevision;
                 showSignedOut("Checking your session…");
                 setTimeout(() => { checkSession(); }, 0);

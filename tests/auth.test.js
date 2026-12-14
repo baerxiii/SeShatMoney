@@ -3,7 +3,7 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const vm = require("node:vm");
 
-function setup(initialSession = null) {
+function setup(initialSession = null, deployed = false) {
   const elements = new Map();
   const handlers = {};
   const document = {
@@ -45,11 +45,17 @@ function setup(initialSession = null) {
   const context = {
     document,
     window: { seshat: { supabase: { auth } } },
+    Option: class { constructor(text, value) { this.textContent = text; this.value = value; } },
+    localStorage: { getItem() { return null; } },
     alert() {},
     console: { error() {} },
     setTimeout
   };
-  vm.runInNewContext(fs.readFileSync("app.js", "utf8"), context);
+  const source = deployed
+    ? fs.readFileSync("index.html", "utf8").match(/<script>\s*([\s\S]*?)<\/script>/)[1]
+    : fs.readFileSync("app.js", "utf8");
+  vm.runInNewContext(source, context);
+  context.syncPayCycleControls = () => {};
   let loads = 0;
   context.refreshDashboard = async () => { loads++; };
   return {
@@ -58,7 +64,7 @@ function setup(initialSession = null) {
     get credentials() { return credentials; },
     get signOutOptions() { return signOutOptions; },
     setSignInError(error) { signInError = error; },
-    emit(event) { callback(event); }
+    emit(event, nextSession = session) { session = nextSession; callback(event, nextSession); }
   };
 }
 
@@ -91,15 +97,21 @@ test("signed-out user can sign in directly and sign out", async () => {
   assert.match(app.document.getElementById("authStatus").textContent, /also signs you out/);
 });
 
-test("a session change hides the old dashboard before checking the new account", async () => {
-  const app = setup({ user: { id: "1", email: "editor@example.test" } });
-  await app.handlers.DOMContentLoaded();
-  app.emit("SIGNED_IN");
-  assert.equal(app.document.getElementById("moneyDashboard").hidden, true);
-  assert.equal(app.document.getElementById("signedInEmail").textContent, "");
-  await new Promise(resolve => setTimeout(resolve, 10));
-  assert.equal(app.document.getElementById("moneyDashboard").hidden, false);
-});
+for (const deployed of [false, true]) {
+  test(`same-user refresh stays visible but an account change hides private data (${deployed ? "page" : "app"})`, async () => {
+    const app = setup({ user: { id: "1", email: "editor@example.test" } }, deployed);
+    await app.handlers.DOMContentLoaded();
+    app.emit("SIGNED_IN");
+    assert.equal(app.document.getElementById("moneyDashboard").hidden, false);
+    assert.equal(app.loads, 1);
+    app.emit("SIGNED_IN", { user: { id: "2", email: "other@example.test" } });
+    assert.equal(app.document.getElementById("moneyDashboard").hidden, true);
+    assert.equal(app.document.getElementById("signedInEmail").textContent, "");
+    await new Promise(resolve => setTimeout(resolve, 10));
+    assert.equal(app.document.getElementById("moneyDashboard").hidden, false);
+    assert.equal(app.document.getElementById("signedInEmail").textContent, "other@example.test");
+  });
+}
 
 test("sign-in errors are visible and cross-tab sign-out hides private data", async () => {
   const app = setup();

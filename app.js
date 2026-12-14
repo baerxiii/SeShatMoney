@@ -8,6 +8,7 @@ const TRANSACTION_CATEGORIES = [
 ];
 let transactions = [];
 let authRevision = 0;
+let displayedUserId = null;
 let editingAccount = null;
 let transferInProgress = false;
 let accountEditInProgress = false;
@@ -170,6 +171,7 @@ async function checkSession() {
         if (revision !== authRevision) return false;
         document.getElementById("authScreen").hidden = true;
         document.getElementById("moneyDashboard").hidden = false;
+        displayedUserId = user.id;
         return true;
     } catch (error) {
         if (revision !== authRevision) return false;
@@ -182,6 +184,7 @@ async function checkSession() {
 }
 
 function showSignedOut(message, isError = false) {
+    displayedUserId = null;
     document.getElementById("moneyDashboard").hidden = true;
     document.getElementById("authScreen").hidden = false;
     document.getElementById("authPassword").value = "";
@@ -848,12 +851,14 @@ document.addEventListener("DOMContentLoaded", async () => {
         if (event.key === "Escape") closeModal();
     });
     try {
-        getSB().auth.onAuthStateChange(event => {
+        getSB().auth.onAuthStateChange((event, session) => {
             if (event === "SIGNED_OUT") {
                 ++authRevision;
                 showSignedOut("Your session ended. Sign in to continue.");
                 document.getElementById("signInButton").disabled = false;
             } else if (event === "SIGNED_IN") {
+                if (displayedUserId && session?.user?.id === displayedUserId &&
+                    !document.getElementById("moneyDashboard").hidden) return;
                 ++authRevision;
                 showSignedOut("Checking your session…");
                 setTimeout(() => { checkSession(); }, 0);

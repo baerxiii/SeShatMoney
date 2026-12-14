@@ -28,7 +28,7 @@ class Option {
   constructor(text, value) { this.textContent = text; this.value = value; }
 }
 
-function setup(rows, accounts) {
+function setup(rows, accounts, activity = []) {
   const elements = new Map();
   const calls = [];
   const document = {
@@ -49,7 +49,8 @@ function setup(rows, accounts) {
         order() { return this; },
         async range(start, end) {
           calls.push({ table, owner, start, end });
-          return { data: (table === "money_transactions" ? rows : accounts).slice(start, end + 1), error: null };
+          const data = table === "money_transactions" ? rows : table === "money_accounts" ? accounts : activity;
+          return { data: data.slice(start, end + 1), error: null };
         }
       };
       return query;
@@ -91,6 +92,29 @@ test("transactions show current account names and filter by account, including u
   filter.value = "unassigned";
   context.renderTransactions();
   assert.equal(list.children[0].children[0].children[0].textContent, "Cash");
+});
+
+test("transactions show the latest recorded change without guessing older balances", async () => {
+  const activity = [
+    { transaction_id: 1, kind: "transaction_edited", accounts: [
+      { name: "Chequing <main>", before: 100, after: 150 },
+      { name: "Card", before: -20, after: -70 }
+    ] },
+    { transaction_id: 1, kind: "transaction_created", accounts: [{ name: "Old", before: 200, after: 150 }] },
+    { transaction_id: 2, kind: "transaction_created", accounts: [{ name: "Card", before: 0, after: -20 }] },
+    { kind: "transaction_created", accounts: [{ name: "Unlinked", before: 5, after: 0 }] }
+  ];
+  const { context, document } = setup(rows, accounts, activity);
+  await context.loadTransactions();
+  const list = document.getElementById("transactionsList");
+  assert.match(list.children[0].children[0].children[2].textContent, /Latest edit · Chequing <main>: \$100\.00 → \$150\.00/);
+  assert.match(list.children[0].children[0].children[3].textContent, /Card: -\$20\.00 → -\$70\.00/);
+  assert.match(list.children[1].children[0].children[2].textContent, /When created · Card: \$0\.00 → -\$20\.00/);
+  assert.match(list.children[2].children[0].children[2].textContent, /unavailable/);
+  document.getElementById("transactionAccountFilter").value = "account:2";
+  context.renderTransactions();
+  assert.equal(list.children.length, 1);
+  assert.match(list.children[0].children[0].children[2].textContent, /When created/);
 });
 
 test("reports combine filters, account spending, and income without adding income to spending", async () => {
