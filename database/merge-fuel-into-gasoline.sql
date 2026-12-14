@@ -4,7 +4,7 @@ begin;
 
 do $$
 declare
-    v_user_id uuid := null;
+    v_user_id uuid := 7f5c3786-1696-4078-a0fd-a301af291c2c;
     v_keep_row tid;
     v_limit numeric;
 begin
