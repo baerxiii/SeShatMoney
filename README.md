@@ -18,8 +18,12 @@ whitespace removed. Existing duplicate budget names are combined. Income does no
 deduct from a budget, and future-dated expenses are included when their date
 arrives. Budget categories are available in the transaction form. Transactions
 can also be searched and filtered by category or month.
-The Transactions tab shows the current account name for each transaction and
-can also be filtered by account. Reports can be filtered by pay cycle, month,
+The Transactions tab shows the current account name and the recorded balance
+change for each transaction, and can also be filtered by account. For edited
+transactions it shows the latest edit's effect, including both accounts when
+moved, rather than implying the edit was the original transaction. Balances
+are marked unavailable when no linked history exists; older history cannot be
+reliably matched to transactions. Reports can be filtered by pay cycle, month,
 category, and account; they show spending by account and all matching income
 and expense transactions. Spending totals and the category CSV include expenses
 only; transfers and balance adjustments are excluded. Account names reflect
@@ -46,5 +50,6 @@ Editor before deploying this version, including when a previous version was
 already installed. It creates the activity table and adds authenticated,
 row-level-security-respecting functions that record transfers, balance
 adjustments, and transaction create/edit/delete balance changes atomically.
-The update does not modify existing balances or backfill history. Until it is
-installed, the new history and account-edit features return a database error.
+The update also links new transaction activity to its transaction. It does not
+modify existing balances or backfill links or history. Until it is installed,
+per-transaction balance changes remain unavailable.

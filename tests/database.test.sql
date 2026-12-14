@@ -74,7 +74,7 @@ end $$;
 select public.save_money_transaction(null, 1, 'Groceries', -10, 'Food', '2026-01-01');
 do $$
 begin
-    if not exists (select from public.money_activity where kind = 'transaction_created' and amount = -10
+    if not exists (select from public.money_activity where kind = 'transaction_created' and transaction_id = 1 and amount = -10
         and (accounts->0->>'before')::numeric = 80 and (accounts->0->>'after')::numeric = 70) then
         raise exception 'incorrect transaction creation history';
     end if;
@@ -88,7 +88,8 @@ begin
         raise exception 'moving transaction updated incorrect balances';
     end if;
     select * into strict history from public.money_activity where kind = 'transaction_edited';
-    if (history.accounts->0->>'before')::numeric <> 70
+    if history.transaction_id <> 1
+       or (history.accounts->0->>'before')::numeric <> 70
        or (history.accounts->0->>'after')::numeric <> 80
        or (history.accounts->1->>'before')::numeric <> 50
        or (history.accounts->1->>'after')::numeric <> 35 then
@@ -110,7 +111,7 @@ begin
     if (select count(*) from public.money_activity where kind = 'adjustment') <> 1 then
         raise exception 'rename should not record a balance adjustment';
     end if;
-    if not exists (select from public.money_activity where kind = 'transaction_deleted' and amount = 15
+    if not exists (select from public.money_activity where kind = 'transaction_deleted' and transaction_id = 1 and amount = 15
         and (accounts->0->>'before')::numeric = 35 and (accounts->0->>'after')::numeric = 50) then
         raise exception 'incorrect deletion history';
     end if;

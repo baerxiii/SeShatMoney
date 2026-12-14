@@ -11,6 +11,7 @@ create table if not exists public.money_activity (
 );
 
 alter table public.money_activity alter column occurred_at set default clock_timestamp();
+alter table public.money_activity add column if not exists transaction_id bigint;
 alter table public.money_activity enable row level security;
 drop policy if exists "read own money activity" on public.money_activity;
 create policy "read own money activity" on public.money_activity for select to authenticated
@@ -23,6 +24,9 @@ grant select, insert on public.money_activity to authenticated;
 grant usage, select on sequence public.money_activity_id_seq to authenticated;
 create index if not exists money_activity_user_time_idx
     on public.money_activity (user_id, occurred_at desc, id desc);
+create index if not exists money_activity_transaction_idx
+    on public.money_activity (user_id, transaction_id, occurred_at desc, id desc)
+    where transaction_id is not null;
 
 create or replace function public.money_account_snapshot(p_account_ids bigint[])
 returns jsonb
@@ -39,7 +43,7 @@ $$;
 
 create or replace function public.record_money_activity(
     p_kind text, p_description text, p_amount numeric,
-    p_account_ids bigint[], p_before jsonb
+    p_account_ids bigint[], p_before jsonb, p_transaction_id bigint
 )
 returns void
 language plpgsql
@@ -65,9 +69,21 @@ begin
     if v_accounts is null or jsonb_array_length(v_accounts) <> jsonb_array_length(p_before) then
         raise exception 'Could not record account balance history.';
     end if;
-    insert into public.money_activity (user_id, kind, description, amount, accounts)
-    values (auth.uid(), p_kind, p_description, p_amount, v_accounts);
+    insert into public.money_activity (user_id, kind, description, amount, accounts, transaction_id)
+    values (auth.uid(), p_kind, p_description, p_amount, v_accounts, p_transaction_id);
 end;
+$$;
+
+create or replace function public.record_money_activity(
+    p_kind text, p_description text, p_amount numeric,
+    p_account_ids bigint[], p_before jsonb
+)
+returns void
+language sql
+security invoker
+set search_path = public, auth
+as $$
+    select public.record_money_activity(p_kind, p_description, p_amount, p_account_ids, p_before, null);
 $$;
 
 create or replace function public.update_money_account(
@@ -303,7 +319,7 @@ begin
 
     perform public.record_money_activity(
         case when p_transaction_id is null then 'transaction_created' else 'transaction_edited' end,
-        trim(p_description), p_amount, array[p_account_id, v_old_account_id], v_before);
+        trim(p_description), p_amount, array[p_account_id, v_old_account_id], v_before, v_saved_id);
     return v_saved_id;
 end;
 $$;
@@ -360,15 +376,17 @@ begin
         raise exception 'Could not reverse the account balance change.';
     end if;
     perform public.record_money_activity('transaction_deleted', v_description,
-        -coalesce(v_amount, 0), array[v_account_id], v_before);
+        -coalesce(v_amount, 0), array[v_account_id], v_before, p_transaction_id);
 end;
 $$;
 
 revoke all on function public.money_account_snapshot(bigint[]) from public, anon, authenticated;
 revoke all on function public.record_money_activity(text, text, numeric, bigint[], jsonb) from public, anon, authenticated;
+revoke all on function public.record_money_activity(text, text, numeric, bigint[], jsonb, bigint) from public, anon, authenticated;
 revoke all on function public.update_money_account(bigint, text, text, numeric, numeric) from public, anon, authenticated;
 grant execute on function public.money_account_snapshot(bigint[]) to authenticated;
 grant execute on function public.record_money_activity(text, text, numeric, bigint[], jsonb) to authenticated;
+grant execute on function public.record_money_activity(text, text, numeric, bigint[], jsonb, bigint) to authenticated;
 grant execute on function public.update_money_account(bigint, text, text, numeric, numeric) to authenticated;
 revoke all on function public.transfer_money_between_accounts(bigint, bigint, numeric) from public, anon, authenticated;
 revoke all on function public.save_money_transaction(bigint, bigint, text, numeric, text, date) from public, anon, authenticated;
